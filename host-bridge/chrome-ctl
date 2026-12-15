@@ -1,0 +1,241 @@
+#!/usr/bin/env node
+// GooglebookOS 原生 Chrome DevTools Protocol (CDP) 控制工具
+// 连接本机桥接端口 http://127.0.0.1:9222 (零第三方依赖，需 Node >= 22)
+const fs = require("fs");
+const BASE = process.env.CHROME_CDP_URL || "http://127.0.0.1:9222";
+
+async function getPages() {
+  const res = await fetch(`${BASE}/json/list`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const list = await res.json();
+  return list.filter((t) => t.type === "page");
+}
+
+function pickPage(pages, tabId) {
+  if (!pages.length) throw new Error("当前没有打开的网页标签页");
+  if (tabId) {
+    const found = pages.find((p) => p.id === String(tabId));
+    if (!found) throw new Error(`未找到标签页 id=${tabId}`);
+    return found;
+  }
+  return pages[0];
+}
+
+async function cdpCall(wsUrl, method, params = {}, timeoutMs = 15000) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    const timer = setTimeout(() => {
+      try { ws.close(); } catch {}
+      reject(new Error(`CDP 调用超时: ${method}`));
+    }, timeoutMs);
+    ws.addEventListener("open", () => {
+      ws.send(JSON.stringify({ id: 1, method, params }));
+    });
+    ws.addEventListener("message", (ev) => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.id === 1) {
+        clearTimeout(timer);
+        ws.close();
+        if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else resolve(msg.result);
+      }
+    });
+    ws.addEventListener("error", (err) => {
+      clearTimeout(timer);
+      reject(new Error(`WebSocket 错误: ${err.message || err}`));
+    });
+  });
+}
+
+async function evalJs(wsUrl, expression) {
+  const r = await cdpCall(wsUrl, "Runtime.evaluate", {
+    expression,
+    returnByValue: true,
+    awaitPromise: true,
+  });
+  if (r.exceptionDetails) {
+    throw new Error(
+      r.exceptionDetails.exception?.description ||
+      r.exceptionDetails.text ||
+      JSON.stringify(r.exceptionDetails)
+    );
+  }
+  return r.result ? r.result.value : undefined;
+}
+
+async function main() {
+  const [cmd, ...args] = process.argv.slice(2);
+  if (!cmd || cmd === "-h" || cmd === "--help") {
+    console.log(`用法: chrome-ctl <命令> [参数]
+  tabs                         列出当前所有网页标签页
+  open <url>                   新建标签页并打开网址
+  goto <url> [tabId]           在当前/指定标签页跳转网址
+  activate <tabId>             将指定标签页切到前台
+  close <tabId>                关闭指定标签页
+  text [tabId]                 读取网页标题、网址与正文纯文本
+  elements [tabId]             列出页面上可见的链接/按钮/输入框及选择器
+  click <selector> [tabId]     点击匹配的 CSS 选择器（若以 text: 开头则按文字匹配）
+  type <selector> <val> [tabId] 向输入框写入内容并触发 input/change 事件
+  screenshot [path] [tabId]    通过 CDP 截取纯网页画面 (默认 /tmp/chrome-shot.png)
+  eval <js> [tabId]            在页面中执行任意 JS 表达式并返回结果`);
+    return;
+  }
+
+  if (cmd === "tabs") {
+    const pages = await getPages();
+    if (!pages.length) {
+      console.log("(无已打开的网页标签页)");
+      return;
+    }
+    for (const p of pages) {
+      console.log(`[${p.id}] ${p.title}\n    ${p.url}`);
+    }
+    return;
+  }
+
+  if (cmd === "open") {
+    const url = args[0] || "about:blank";
+    const res = await fetch(`${BASE}/json/new?${encodeURIComponent(url)}`, { method: "PUT" });
+    const data = await res.json();
+    console.log(`已打开新标签页 [${data.id}]: ${data.url}`);
+    return;
+  }
+
+  if (cmd === "close") {
+    const tabId = args[0];
+    if (!tabId) throw new Error("请提供 tabId");
+    const res = await fetch(`${BASE}/json/close/${encodeURIComponent(tabId)}`);
+    console.log(await res.text());
+    return;
+  }
+
+  const pages = await getPages();
+
+  if (cmd === "activate") {
+    const page = pickPage(pages, args[0]);
+    await cdpCall(page.webSocketDebuggerUrl, "Page.bringToFront");
+    console.log(`已切换到标签页 [${page.id}]: ${page.title}`);
+    return;
+  }
+
+  if (cmd === "goto") {
+    const [url, tabId] = args;
+    if (!url) throw new Error("请提供网址");
+    const page = pickPage(pages, tabId);
+    const r = await cdpCall(page.webSocketDebuggerUrl, "Page.navigate", { url });
+    console.log(`已跳转 [${page.id}] -> ${url}`, r.errorText ? `(错误: ${r.errorText})` : "");
+    return;
+  }
+
+  if (cmd === "text") {
+    const page = pickPage(pages, args[0]);
+    const info = await evalJs(
+      page.webSocketDebuggerUrl,
+      `({title: document.title, url: location.href, text: document.body ? document.body.innerText.slice(0, 8000) : ''})`
+    );
+    console.log(`标题: ${info.title}\n网址: ${info.url}\n---\n${info.text}`);
+    return;
+  }
+
+  if (cmd === "elements") {
+    const page = pickPage(pages, args[0]);
+    const items = await evalJs(
+      page.webSocketDebuggerUrl,
+      `(() => {
+        const els = Array.from(document.querySelectorAll('a,button,input,textarea,select,[role="button"],[onclick]'));
+        const out = [];
+        for (const el of els) {
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          const text = (el.innerText || el.value || el.placeholder || el.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ').slice(0, 60);
+          let sel = el.tagName.toLowerCase();
+          if (el.id) sel = '#' + CSS.escape(el.id);
+          else if (el.name) sel += '[name="' + el.name.replace(/"/g, '\\\\"') + '"]';
+          else if (el.getAttribute('aria-label')) sel += '[aria-label="' + el.getAttribute('aria-label').replace(/"/g, '\\\\"') + '"]';
+          out.push({tag: el.tagName.toLowerCase(), type: el.type || '', text, href: el.href || '', selector: sel});
+          if (out.length >= 60) break;
+        }
+        return out;
+      })()`
+    );
+    for (const [i, it] of items.entries()) {
+      console.log(`${i + 1}. <${it.tag}${it.type ? ':' + it.type : ''}> "${it.text}" | sel: ${it.selector}${it.href ? ' | ' + it.href : ''}`);
+    }
+    return;
+  }
+
+  if (cmd === "click") {
+    const [target, tabId] = args;
+    if (!target) throw new Error("请提供 CSS 选择器或 text:关键字");
+    const page = pickPage(pages, tabId);
+    const res = await evalJs(
+      page.webSocketDebuggerUrl,
+      `((target) => {
+        let el = null;
+        if (target.startsWith('text:')) {
+          const kw = target.slice(5).trim().toLowerCase();
+          const candidates = Array.from(document.querySelectorAll('a,button,[role="button"],input[type="submit"],input[type="button"],span,div'));
+          el = candidates.find(e => (e.innerText || e.value || '').trim().toLowerCase().includes(kw) && e.getBoundingClientRect().width > 0);
+        } else {
+          el = document.querySelector(target);
+        }
+        if (!el) return {ok: false, reason: '未找到匹配元素: ' + target};
+        el.scrollIntoView({block: 'center', behavior: 'instant'});
+        el.click();
+        return {ok: true, tag: el.tagName, text: (el.innerText || el.value || '').trim().slice(0, 60)};
+      })(${JSON.stringify(target)})`
+    );
+    if (!res.ok) throw new Error(res.reason);
+    console.log(`已点击 <${res.tag}> "${res.text}"`);
+    return;
+  }
+
+  if (cmd === "type") {
+    const [selector, val, tabId] = args;
+    if (!selector || val === undefined) throw new Error("用法: chrome-ctl type <selector> <text> [tabId]");
+    const page = pickPage(pages, tabId);
+    const res = await evalJs(
+      page.webSocketDebuggerUrl,
+      `((sel, val) => {
+        const el = document.querySelector(sel);
+        if (!el) return {ok: false, reason: '未找到输入框: ' + sel};
+        el.focus();
+        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (setter) setter.call(el, val);
+        else el.value = val;
+        el.dispatchEvent(new Event('input', {bubbles: true}));
+        el.dispatchEvent(new Event('change', {bubbles: true}));
+        return {ok: true, tag: el.tagName};
+      })(${JSON.stringify(selector)}, ${JSON.stringify(val)})`
+    );
+    if (!res.ok) throw new Error(res.reason);
+    console.log(`已向 ${selector} 输入内容 (${val.length} 字符)`);
+    return;
+  }
+
+  if (cmd === "screenshot") {
+    const outPath = args[0] || "/tmp/chrome-shot.png";
+    const page = pickPage(pages, args[1]);
+    const r = await cdpCall(page.webSocketDebuggerUrl, "Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(outPath, Buffer.from(r.data, "base64"));
+    console.log(`已保存网页截屏 -> ${outPath} (标签页 [${page.id}]: ${page.title})`);
+    return;
+  }
+
+  if (cmd === "eval") {
+    const [expr, tabId] = args;
+    if (!expr) throw new Error("请提供 JS 表达式");
+    const page = pickPage(pages, tabId);
+    const val = await evalJs(page.webSocketDebuggerUrl, expr);
+    console.log(typeof val === "string" ? val : JSON.stringify(val, null, 2));
+    return;
+  }
+
+  throw new Error(`未知命令: ${cmd}`);
+}
+
+main().catch((e) => {
+  console.error("错误:", e.message);
+  process.exit(1);
+});

@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Agent Canvas</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top toolbar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-sidebar" class="icon-btn" title="展开/收起历史列表" aria-label="展开或收起侧边栏">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
+            <line x1="9" y1="4" x2="9" y2="20"></line>
+          </svg>
+        </button>
+        <div class="brand">
+          <span class="brand-dot" id="conn-dot" title="实时推送已连接"></span>
+          <span class="brand-name">Agent Canvas</span>
+        </div>
+        <div class="divider-v" id="canvas-title-divider"></div>
+        <span id="item-type-badge" class="type-badge hidden"></span>
+        <h1 id="item-title" class="item-title">等待 Agent 推送内容…</h1>
+      </div>
+
+      <div class="topbar-right">
+        <div id="canvas-top-actions" class="canvas-top-actions">
+        <!-- Context-sensitive actions -->
+        <div id="zoom-controls" class="btn-group hidden">
+          <button id="btn-zoom-out" class="icon-btn" title="缩小 (-)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+          </button>
+          <button id="btn-zoom-fit" class="text-btn mono" title="适应窗口 (0)"><span id="zoom-label">100%</span></button>
+          <button id="btn-zoom-in" class="icon-btn" title="放大 (+)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+          </button>
+          <button id="btn-zoom-100" class="text-btn" title="1:1 原尺寸 (1)">1:1</button>
+        </div>
+
+        <div id="mindmap-controls" class="btn-group hidden">
+          <button id="btn-mm-expand" class="text-btn" title="展开全部节点">全展开</button>
+          <button id="btn-mm-collapse" class="text-btn" title="折叠二级以下节点">收拢</button>
+        </div>
+
+        <button id="btn-checkerboard" class="icon-btn hidden" title="切换透明棋盘格背景">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+            <path d="M3 12h18M12 3v18"></path>
+            <rect x="3" y="3" width="9" height="9" fill="currentColor" fill-opacity="0.28"></rect>
+            <rect x="12" y="12" width="9" height="9" fill="currentColor" fill-opacity="0.28"></rect>
+          </svg>
+        </button>
+
+        <button id="btn-source" class="text-btn hidden" title="切换查看源码">源码</button>
+        <button id="btn-copy" class="icon-btn hidden" title="复制文本内容">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+        </button>
+
+        <button id="btn-save-gallery" class="primary-btn hidden" title="保存到安卓相册 (/sdcard/Pictures/AgentCanvas)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+          <span>存相册</span>
+        </button>
+
+        <div class="divider-v"></div>
+
+        <button id="btn-autofollow" class="icon-btn active" title="收到新推送时自动切到最新（已开启）">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+          </svg>
+        </button>
+        </div>
+
+        <button id="btn-theme" class="icon-btn" title="切换深色/浅色主题">
+          <svg id="icon-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg id="icon-moon" class="hidden" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main body (Canvas area) -->
+    <div id="canvas-workspace" class="workspace">
+      <!-- History sidebar -->
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-header">
+          <div class="filter-pills" id="filter-pills">
+            <button class="pill active" data-filter="all">全部</button>
+            <button class="pill" data-filter="image">图片</button>
+            <button class="pill" data-filter="mindmap">导图</button>
+            <button class="pill" data-filter="mermaid">图表</button>
+            <button class="pill" data-filter="markdown">文档</button>
+          </div>
+        </div>
+        <div id="history-list" class="history-list"></div>
+      </aside>
+
+      <!-- Stage -->
+      <main id="stage" class="stage">
+        <div id="empty-state" class="empty-state">
+          <div class="empty-orb"></div>
+          <h2>Agent Canvas 桌面画布已就绪</h2>
+          <p>在终端里让 Agent 画图、画思维导图、画架构图或写长文档，结果会自动推送到这里展示。</p>
+          <div class="empty-chips">
+            <span>图片缩放 / 存相册</span>
+            <span>交互式思维导图</span>
+            <span>Mermaid 流程图</span>
+            <span>Markdown 报告</span>
+            <span>交互式 HTML 卡片</span>
+          </div>
+        </div>
+
+        <!-- Pan & zoom viewport for image / mindmap / mermaid / svg -->
+        <div id="canvas-viewport" class="canvas-viewport hidden">
+          <div id="canvas-transform" class="canvas-transform"></div>
+        </div>
+
+        <!-- Document viewport for markdown / source view -->
+        <div id="doc-viewport" class="doc-viewport hidden">
+          <article id="doc-content" class="markdown-body"></article>
+        </div>
+
+        <!-- HTML iframe viewport -->
+        <div id="html-viewport" class="html-viewport hidden">
+          <iframe id="html-frame" class="html-frame" sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"></iframe>
+        </div>
+
+        <!-- Floating bottom info bar -->
+        <div id="info-bar" class="info-bar hidden">
+          <span id="info-meta" class="info-meta"></span>
+          <span id="info-note" class="info-note"></span>
+        </div>
+      </main>
+    </div>
+
+    <!-- Toast notification -->
+    <div id="toast" class="toast hidden"></div>
+  </div>
+
+  <script src="/vendor/marked.min.js"></script>
+  <script src="/vendor/mermaid.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

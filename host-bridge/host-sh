@@ -1,0 +1,21 @@
+#!/bin/bash
+# 在裸机 chroot 内直接以 Root 权限执行宿主机 Android (ALOS) 命令（免 ADB、免虚拟机、零延迟！）
+# 自动从 PID 1 继承 BOOTCLASSPATH 等环境变量，确保 pm / am / cmd / screencap 全部正常工作
+ENV_EXPORTS=""
+if [ -r /proc/1/environ ]; then
+  while IFS= read -r kv; do
+    case "$kv" in
+      BOOTCLASSPATH=*|DEX2OATBOOTCLASSPATH=*|SYSTEMSERVERCLASSPATH=*|STANDALONE_SYSTEMSERVER_JARS=*|ANDROID_*=*)
+        ENV_EXPORTS="$ENV_EXPORTS export $(printf '%q' "$kv");"
+        ;;
+    esac
+  done < <(tr '\0' '\n' < /proc/1/environ)
+fi
+BASE_ENV='export PATH="/data/adb/ksu/bin:/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin"; export ANDROID_ROOT="/system"; export ANDROID_DATA="/data"; export ANDROID_STORAGE="/storage"; export EXTERNAL_STORAGE="/sdcard"; export HOME="/data/local/tmp"; export TERM="${TERM:-xterm-256color}";'
+if [ $# -eq 0 ]; then
+  exec /usr/bin/nsenter -t 1 -m -- /system/bin/sh -c "${BASE_ENV}${ENV_EXPORTS} cd /data/local/tmp 2>/dev/null; exec /system/bin/sh -i"
+else
+  HOST_CMD="$*"
+  export HOST_CMD
+  exec /usr/bin/nsenter -t 1 -m -- /system/bin/sh -c "${BASE_ENV}${ENV_EXPORTS} eval \"\$HOST_CMD\""
+fi

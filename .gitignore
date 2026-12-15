@@ -1,0 +1,13 @@
+# Build & compiled artifacts
+**/build/
+*.apk
+*.dex
+*.jks
+*.idsig
+*.class
+*.pyc
+__pycache__/
+node_modules/
+*.log
+*.pid
+.DS_Store

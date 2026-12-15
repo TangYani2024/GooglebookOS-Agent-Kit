@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Deep slate rounded base -->
+    <path
+        android:fillColor="#141824"
+        android:pathData="M24,6 L84,6 C93.94,6 102,14.06 102,24 L102,84 C102,93.94 93.94,102 84,102 L24,102 C14.06,102 6,93.94 6,84 L6,24 C6,14.06 14.06,6 24,6 Z" />
+
+    <!-- Subtle inner border glow -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#38BDF8"
+        android:strokeAlpha="0.38"
+        android:strokeWidth="2.2"
+        android:pathData="M26,10 L82,10 C90.84,10 98,17.16 98,26 L98,82 C98,90.84 90.84,98 82,98 L26,98 C17.16,98 10,90.84 10,82 L10,26 C10,17.16 17.16,10 26,10 Z" />
+
+    <!-- Canvas card -->
+    <path
+        android:fillColor="#1E263B"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="3"
+        android:pathData="M28,28 L80,28 C83.31,28 86,30.69 86,34 L86,74 C86,77.31 83.31,80 80,80 L28,80 C24.69,80 22,77.31 22,74 L22,34 C22,30.69 24.69,28 28,28 Z" />
+
+    <!-- Stylized mountain / landscape ribbon -->
+    <path
+        android:fillColor="#38BDF8"
+        android:fillAlpha="0.88"
+        android:pathData="M26,75 L46,51 L60,64 L71,52 L82,75 Z" />
+
+    <!-- Accent purple overlay hill -->
+    <path
+        android:fillColor="#818CF8"
+        android:fillAlpha="0.85"
+        android:pathData="M46,75 L63,56 L82,75 Z" />
+
+    <!-- Floating glowing sparkle star -->
+    <path
+        android:fillColor="#FDE047"
+        android:pathData="M67,36 L69.2,41.8 L75,44 L69.2,46.2 L67,52 L64.8,46.2 L59,44 L64.8,41.8 Z" />
+
+    <!-- Small mindmap node accent -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M35,38 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+</vector>

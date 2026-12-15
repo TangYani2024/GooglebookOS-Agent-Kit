@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Agent Pilot</string>
+    <string name="service_label">Agent Pilot 桌面与软件操控桥接</string>
+    <string name="service_desc">本地 127.0.0.1:7689 多窗口无障碍感知、中文文本输入与桌面软件操控服务</string>
+</resources>
