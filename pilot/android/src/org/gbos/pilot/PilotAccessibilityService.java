@@ -167,7 +167,7 @@ public final class PilotAccessibilityService extends AccessibilityService {
         JSONObject res = new JSONObject();
         res.put("ok", true);
         res.put("service", "org.gbos.pilot/.PilotAccessibilityService");
-        res.put("version", "2.0");
+        res.put("version", "2.1");
         res.put("connected", connected);
         res.put("pid", Process.myPid());
         res.put("port", PORT);
@@ -443,7 +443,12 @@ public final class PilotAccessibilityService extends AccessibilityService {
         boolean wantScrollable = body.optBoolean("scrollable", false);
         int matchIndex = body.optInt("index", 0);
 
-        int seen = 0;
+        boolean hasQuery = !text.isEmpty() || !textContains.isEmpty() || !desc.isEmpty()
+                || !id.isEmpty() || !hint.isEmpty() || wantEditable || wantFocused || wantScrollable;
+        if (!hasQuery) return null;
+
+        List<ResolvedTarget> exactMatches = new ArrayList<>();
+        List<ResolvedTarget> partialMatches = new ArrayList<>();
         for (NodeSnapshot.WinEntry we : wins) {
             if (we == null || we.window == null) continue;
             AccessibilityNodeInfo root = we.window.getRoot();
@@ -464,33 +469,62 @@ public final class PilotAccessibilityService extends AccessibilityService {
                 if (r.width() <= 0 || r.height() <= 0) continue;
 
                 boolean ok = true;
+                boolean exact = true;
                 String nt = NodeSnapshot.safeStr(cur.getText());
                 String nd = NodeSnapshot.safeStr(cur.getContentDescription());
                 String ni = NodeSnapshot.shortId(NodeSnapshot.safeStr(cur.getViewIdResourceName()));
                 String nh = NodeSnapshot.safeStr(cur.getHintText());
 
                 if (!text.isEmpty() && !nt.equalsIgnoreCase(text) && !nd.equalsIgnoreCase(text)) ok = false;
-                if (ok && !textContains.isEmpty()
-                        && !nt.toLowerCase(Locale.ROOT).contains(textContains)
-                        && !nd.toLowerCase(Locale.ROOT).contains(textContains)
-                        && !nh.toLowerCase(Locale.ROOT).contains(textContains)) ok = false;
-                if (ok && !desc.isEmpty() && !nd.toLowerCase(Locale.ROOT).contains(desc)) ok = false;
-                if (ok && !id.isEmpty() && !ni.toLowerCase(Locale.ROOT).contains(id)) ok = false;
-                if (ok && !hint.isEmpty() && !nh.toLowerCase(Locale.ROOT).contains(hint)) ok = false;
+                if (ok && !textContains.isEmpty()) {
+                    String ntl = nt.toLowerCase(Locale.ROOT);
+                    String ndl = nd.toLowerCase(Locale.ROOT);
+                    String nhl = nh.toLowerCase(Locale.ROOT);
+                    if (!ntl.contains(textContains) && !ndl.contains(textContains) && !nhl.contains(textContains)) {
+                        ok = false;
+                    } else if (!ntl.equals(textContains) && !ndl.equals(textContains) && !nhl.equals(textContains)) {
+                        exact = false;
+                    }
+                }
+                if (ok && !desc.isEmpty()) {
+                    String ndl = nd.toLowerCase(Locale.ROOT);
+                    if (!ndl.contains(desc)) {
+                        ok = false;
+                    } else if (!ndl.equals(desc)) {
+                        exact = false;
+                    }
+                }
+                if (ok && !id.isEmpty()) {
+                    String nil = ni.toLowerCase(Locale.ROOT);
+                    if (!nil.contains(id)) {
+                        ok = false;
+                    } else if (!nil.equals(id)) {
+                        exact = false;
+                    }
+                }
+                if (ok && !hint.isEmpty()) {
+                    String nhl = nh.toLowerCase(Locale.ROOT);
+                    if (!nhl.contains(hint)) {
+                        ok = false;
+                    } else if (!nhl.equals(hint)) {
+                        exact = false;
+                    }
+                }
                 if (ok && wantEditable && !cur.isEditable()) ok = false;
                 if (ok && wantFocused && !cur.isFocused()) ok = false;
                 if (ok && wantScrollable && !cur.isScrollable()) ok = false;
 
-                if (ok && (!text.isEmpty() || !textContains.isEmpty() || !desc.isEmpty()
-                        || !id.isEmpty() || !hint.isEmpty() || wantEditable || wantFocused || wantScrollable)) {
-                    if (seen == matchIndex) {
-                        String sum = "[d" + we.displayId + "] " + NodeSnapshot.shortClass(NodeSnapshot.safeStr(cur.getClassName()))
-                                + (nt.isEmpty() ? "" : " \"" + nt + "\"")
-                                + (nd.isEmpty() ? "" : " desc=\"" + nd + "\"")
-                                + (ni.isEmpty() ? "" : " id=" + ni);
-                        return new ResolvedTarget(cur, r, we.displayId, sum);
+                if (ok) {
+                    String sum = "[d" + we.displayId + "] " + NodeSnapshot.shortClass(NodeSnapshot.safeStr(cur.getClassName()))
+                            + (nt.isEmpty() ? "" : " \"" + nt + "\"")
+                            + (nd.isEmpty() ? "" : " desc=\"" + nd + "\"")
+                            + (ni.isEmpty() ? "" : " id=" + ni);
+                    ResolvedTarget rt = new ResolvedTarget(cur, r, we.displayId, sum);
+                    if (exact) {
+                        exactMatches.add(rt);
+                    } else {
+                        partialMatches.add(rt);
                     }
-                    seen++;
                 }
 
                 int cc = cur.getChildCount();
@@ -499,6 +533,14 @@ public final class PilotAccessibilityService extends AccessibilityService {
                     if (ch != null) stack.add(ch);
                 }
             }
+        }
+        if (matchIndex < 0) matchIndex = 0;
+        if (matchIndex < exactMatches.size()) {
+            return exactMatches.get(matchIndex);
+        }
+        int pIdx = matchIndex - exactMatches.size();
+        if (pIdx < partialMatches.size()) {
+            return partialMatches.get(pIdx);
         }
         return null;
     }
@@ -901,6 +943,26 @@ public final class PilotAccessibilityService extends AccessibilityService {
                         displayId
                 );
                 break;
+            case "stroke": {
+                JSONArray pts = body.optJSONArray("points");
+                if (pts == null || pts.length() < 2) {
+                    JSONObject err = new JSONObject();
+                    err.put("ok", false);
+                    err.put("error", "stroke_requires_at_least_2_points");
+                    return err;
+                }
+                float[] xs = new float[pts.length()];
+                float[] ys = new float[pts.length()];
+                for (int i = 0; i < pts.length(); i++) {
+                    JSONArray p = pts.getJSONArray(i);
+                    xs[i] = (float) p.getDouble(0);
+                    ys[i] = (float) p.getDouble(1);
+                }
+                boolean smooth = body.optBoolean("smooth", true);
+                int dur = body.optInt("durationMs", 0);
+                ok = performStrokeGesture(xs, ys, dur, smooth, displayId);
+                break;
+            }
             default:
                 JSONObject err = new JSONObject();
                 err.put("ok", false);
@@ -931,6 +993,35 @@ public final class PilotAccessibilityService extends AccessibilityService {
                 new GestureDescription.StrokeDescription(path, 0, Math.max(50, durationMs));
         GestureDescription.Builder b = new GestureDescription.Builder().setDisplayId(displayId).addStroke(stroke);
         return dispatchGestureSync(b.build(), durationMs + 2000);
+    }
+
+    private boolean performStrokeGesture(float[] xs, float[] ys, int durationMs, boolean smooth, int displayId) {
+        int n = xs.length;
+        Path path = new Path();
+        path.moveTo(xs[0], ys[0]);
+        double totalLen = 0.0;
+        for (int i = 1; i < n; i++) {
+            double dx = xs[i] - xs[i - 1];
+            double dy = ys[i] - ys[i - 1];
+            totalLen += Math.hypot(dx, dy);
+        }
+        if (smooth && n >= 3) {
+            for (int i = 1; i < n - 1; i++) {
+                float midX = (xs[i] + xs[i + 1]) * 0.5f;
+                float midY = (ys[i] + ys[i + 1]) * 0.5f;
+                path.quadTo(xs[i], ys[i], midX, midY);
+            }
+            path.lineTo(xs[n - 1], ys[n - 1]);
+        } else {
+            for (int i = 1; i < n; i++) {
+                path.lineTo(xs[i], ys[i]);
+            }
+        }
+        int dur = durationMs > 0 ? durationMs : (int) Math.max(120, Math.min(2500, totalLen * 0.75 + 80));
+        GestureDescription.StrokeDescription stroke =
+                new GestureDescription.StrokeDescription(path, 0, Math.max(50, dur));
+        GestureDescription.Builder b = new GestureDescription.Builder().setDisplayId(displayId).addStroke(stroke);
+        return dispatchGestureSync(b.build(), dur + 2500);
     }
 
     private boolean dispatchGestureSync(GestureDescription gd, long timeoutMs) {

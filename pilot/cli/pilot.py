@@ -54,6 +54,7 @@ APP_ALIASES = {
     "相册": "com.google.android.apps.photos",
     "youtube": "com.google.android.youtube",
     "gmail": "com.google.android.gm",
+    "clash": "com.github.metacubex.clash.meta",
     "camera": "com.google.android.desktop.camera",
     "相机": "com.google.android.desktop.camera",
     "launcher": "com.google.android.apps.nexuslauncher",
@@ -132,6 +133,15 @@ def host_sh(cmd, timeout=15):
         timeout=timeout,
     )
     return proc.returncode, proc.stdout, proc.stderr
+
+
+def run_input_cmd(cmd, timeout=15):
+    rc, out, err = host_sh(cmd, timeout=timeout)
+    combined = ((out or "") + "\n" + (err or "")).strip()
+    bad_markers = ("Unknown command", "Error:", "Exception", "Usage: input")
+    if rc != 0 or any(m in combined for m in bad_markers):
+        return False, combined or f"exit_code_{rc}"
+    return True, combined
 
 
 def http_json(base_url, path, body=None, timeout=15):
@@ -755,10 +765,15 @@ def cmd_scroll(args):
                 cx, cy = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
         delta = -args.steps * 3 if direction == "down" else (args.steps * 3 if direction == "up" else 0)
         hdelta = -args.steps * 3 if direction == "right" else (args.steps * 3 if direction == "left" else 0)
+        ok = True
+        err_msg = ""
         if delta != 0:
-            host_sh(f"input -d {target_d} mouse scroll {cx} {cy} --axis VSCROLL,{delta}")
-        if hdelta != 0:
-            host_sh(f"input -d {target_d} mouse scroll {cx} {cy} --axis HSCROLL,{hdelta}")
+            ok, err_msg = run_input_cmd(f"input mouse -d {target_d} scroll {cx} {cy} --axis VSCROLL,{delta}")
+        if ok and hdelta != 0:
+            ok, err_msg = run_input_cmd(f"input mouse -d {target_d} scroll {cx} {cy} --axis HSCROLL,{hdelta}")
+        if not ok:
+            print(json.dumps({"ok": False, "displayId": target_d, "method": "mouse_wheel", "at": [cx, cy], "error": err_msg}, ensure_ascii=False))
+            sys.exit(1)
         print(json.dumps({"ok": True, "displayId": target_d, "method": "mouse_wheel", "at": [cx, cy]}))
         return
 
@@ -836,37 +851,248 @@ def cmd_key(args):
     print(json.dumps({"ok": True, "displayId": did, "combo": args.combo, "keycodes": codes}))
 
 
+def _parse_stroke_points(tokens):
+    pts = []
+    nums = []
+    for tok in tokens:
+        t = tok.strip()
+        if not t:
+            continue
+        if "," in t:
+            if nums:
+                raise ValueError("Cannot mix x,y pairs with bare coordinate numbers")
+            parts = [p.strip() for p in t.split(",") if p.strip() != ""]
+            if len(parts) != 2:
+                raise ValueError(f"Invalid coordinate pair: {t}")
+            pts.append([float(parts[0]), float(parts[1])])
+        else:
+            nums.append(float(t))
+    if nums:
+        if len(nums) % 2 != 0:
+            raise ValueError("Coordinate list must contain an even number of values")
+        for i in range(0, len(nums), 2):
+            pts.append([nums[i], nums[i + 1]])
+    if len(pts) < 2:
+        raise ValueError("stroke requires at least 2 points")
+    return pts
+
+
+def _parse_stylus_points(tokens, default_pressure=None, default_tilt=None):
+    """Parse points like x,y or x,y:pressure or x,y:pressure:tilt (also bare x y pairs)."""
+    pts = []
+    nums = []
+    for tok in tokens:
+        t = tok.strip()
+        if not t:
+            continue
+        if "," in t:
+            if nums:
+                raise ValueError("Cannot mix x,y pairs with bare coordinate numbers")
+            if ":" in t:
+                xy_part, *extra = t.split(":")
+            else:
+                xy_part, extra = t, []
+            xy = [p.strip() for p in xy_part.split(",") if p.strip() != ""]
+            if len(xy) != 2:
+                raise ValueError(f"Invalid point: {t}")
+            pt = [float(xy[0]), float(xy[1])]
+            if len(extra) >= 1 and extra[0].strip() != "":
+                pt.append(float(extra[0]))
+            elif default_pressure is not None:
+                pt.append(float(default_pressure))
+            if len(extra) >= 2 and extra[1].strip() != "":
+                pt.append(float(extra[1]))
+            elif default_tilt is not None and len(pt) == 3:
+                pt.append(float(default_tilt))
+            pts.append(pt)
+        else:
+            nums.append(float(t))
+    if nums:
+        if len(nums) % 2 != 0:
+            raise ValueError("Coordinate list must contain an even number of values")
+        for i in range(0, len(nums), 2):
+            pt = [nums[i], nums[i + 1]]
+            if default_pressure is not None:
+                pt.append(float(default_pressure))
+            pts.append(pt)
+    return pts
+
+
+def _ws_input_inject(payload, auto_start=False):
+    st = ws_req("/status", timeout=1.0)
+    if not (st.get("ok") and st.get("inputInjection")):
+        if not auto_start:
+            return None
+        ensure_workspace(auto_start=True)
+        st = ws_req("/status", timeout=1.5)
+        if not (st.get("ok") and st.get("inputInjection")):
+            return None
+    return ws_req("/input", payload, timeout=15)
+
+
+def cmd_stylus(args):
+    did = resolve_display_id(args, auto_start_ws=True, default_display=0)
+    op = args.op.lower()
+    if op == "hover":
+        x, y = float(args.coords[0]), float(args.coords[1])
+        payload = {"kind": "stylus_hover", "displayId": did, "x": x, "y": y, "tilt": args.tilt}
+        if args.meta:
+            payload["meta"] = args.meta
+        res = _ws_input_inject(payload, auto_start=True)
+    elif op == "tap":
+        x, y = float(args.coords[0]), float(args.coords[1])
+        payload = {"kind": "stylus_tap", "displayId": did, "x": x, "y": y, "pressure": args.pressure, "tilt": args.tilt}
+        if args.duration:
+            payload["durationMs"] = args.duration
+        if args.meta:
+            payload["meta"] = args.meta
+        res = _ws_input_inject(payload, auto_start=True)
+    elif op == "stroke":
+        pts = _parse_stylus_points(args.coords)
+        if len(pts) < 2:
+            raise ValueError("stylus stroke requires at least 2 points")
+        payload = {
+            "kind": "stylus_stroke",
+            "displayId": did,
+            "points": pts,
+            "pressure": args.pressure,
+            "tilt": args.tilt,
+            "smooth": not args.sharp,
+            "taper": args.taper,
+            "hoverBefore": not args.no_hover,
+        }
+        if args.duration:
+            payload["durationMs"] = args.duration
+        if args.meta:
+            payload["meta"] = args.meta
+        res = _ws_input_inject(payload, auto_start=True)
+    else:
+        res = {"ok": False, "error": f"unknown_stylus_op:{op}"}
+    if not res:
+        res = {"ok": False, "error": "workspace_input_daemon_unavailable"}
+    print(json.dumps(res, ensure_ascii=False))
+    if not res.get("ok"):
+        sys.exit(1)
+
+
 def cmd_mouse(args):
     did = resolve_display_id(args, auto_start_ws=False, default_display=0)
     op = args.op.lower()
+    meta = getattr(args, "meta", None) or ""
+    button = getattr(args, "button", None) or "left"
+
+    if op == "click":
+        x, y = float(args.coords[0]), float(args.coords[1])
+        clicks = int(float(args.coords[2])) if len(args.coords) > 2 else 1
+        res = _ws_input_inject(
+            {"kind": "mouse_click", "displayId": did, "x": x, "y": y, "button": button, "clicks": clicks, "meta": meta},
+            auto_start=True,
+        )
+        print(json.dumps(res or {"ok": False, "error": "input_daemon_unavailable"}, ensure_ascii=False))
+        if not (res and res.get("ok")):
+            sys.exit(1)
+        return
     if op == "tap":
+        if meta or button != "left":
+            x, y = float(args.coords[0]), float(args.coords[1])
+            res = _ws_input_inject(
+                {"kind": "mouse_click", "displayId": did, "x": x, "y": y, "button": button, "clicks": 1, "meta": meta},
+                auto_start=True,
+            )
+            print(json.dumps(res or {"ok": False, "error": "input_daemon_unavailable"}, ensure_ascii=False))
+            if not (res and res.get("ok")):
+                sys.exit(1)
+            return
         ensure_bridge(auto_enable=True)
-        res = api_req("/gesture", {"kind": "tap", "displayId": did, "x": int(args.coords[0]), "y": int(args.coords[1])})
-        print(json.dumps(res))
+        payload = {"kind": "tap", "displayId": did, "x": int(float(args.coords[0])), "y": int(float(args.coords[1]))}
+        if args.duration:
+            payload["durationMs"] = args.duration
+        res = api_req("/gesture", payload)
+        print(json.dumps(res, ensure_ascii=False))
+        if not res.get("ok"):
+            sys.exit(1)
     elif op == "dclick":
         ensure_bridge(auto_enable=True)
-        res = api_req("/gesture", {"kind": "double_tap", "displayId": did, "x": int(args.coords[0]), "y": int(args.coords[1])})
-        print(json.dumps(res))
+        res = api_req("/gesture", {"kind": "double_tap", "displayId": did, "x": int(float(args.coords[0])), "y": int(float(args.coords[1]))})
+        print(json.dumps(res, ensure_ascii=False))
+        if not res.get("ok"):
+            sys.exit(1)
     elif op == "long":
         ensure_bridge(auto_enable=True)
-        res = api_req("/gesture", {"kind": "long_press", "displayId": did, "x": int(args.coords[0]), "y": int(args.coords[1])})
-        print(json.dumps(res))
+        payload = {"kind": "long_press", "displayId": did, "x": int(float(args.coords[0])), "y": int(float(args.coords[1]))}
+        if args.duration:
+            payload["durationMs"] = args.duration
+        res = api_req("/gesture", payload)
+        print(json.dumps(res, ensure_ascii=False))
+        if not res.get("ok"):
+            sys.exit(1)
+    elif op == "swipe":
+        ensure_bridge(auto_enable=True)
+        x1, y1, x2, y2 = [int(float(v)) for v in args.coords[:4]]
+        dur = args.duration if args.duration else (int(float(args.coords[4])) if len(args.coords) > 4 else 220)
+        res = api_req("/gesture", {"kind": "swipe", "displayId": did, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "durationMs": dur})
+        print(json.dumps(res, ensure_ascii=False))
+        if not res.get("ok"):
+            sys.exit(1)
+    elif op == "stroke":
+        ensure_bridge(auto_enable=True)
+        pts = _parse_stroke_points(args.coords)
+        payload = {"kind": "stroke", "displayId": did, "points": pts, "smooth": not args.sharp}
+        if args.duration:
+            payload["durationMs"] = args.duration
+        res = api_req("/gesture", payload)
+        print(json.dumps(res, ensure_ascii=False))
+        if not res.get("ok"):
+            sys.exit(1)
     elif op == "drag":
-        x1, y1, x2, y2 = [int(v) for v in args.coords[:4]]
-        dur = int(args.coords[4]) if len(args.coords) > 4 else 300
-        host_sh(f"input -d {did} touchscreen draganddrop {x1} {y1} {x2} {y2} {dur}")
-        print(json.dumps({"ok": True, "displayId": did, "op": "drag", "from": [x1, y1], "to": [x2, y2]}))
+        x1, y1, x2, y2 = [float(v) for v in args.coords[:4]]
+        dur = args.duration if args.duration else (int(float(args.coords[4])) if len(args.coords) > 4 else 280)
+        # Prefer true desktop TOOL_TYPE_MOUSE button-hold drag via workspace daemon (supports Shift/Ctrl+drag!)
+        ws_res = _ws_input_inject(
+            {"kind": "mouse_drag", "displayId": did, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "button": button, "durationMs": dur, "meta": meta},
+            auto_start=bool(meta or button != "left"),
+        )
+        if ws_res and ws_res.get("ok"):
+            print(json.dumps({"ok": True, "displayId": did, "op": "drag", "method": "mouse_inject", "button": button, "meta": meta, "from": [x1, y1], "to": [x2, y2]}))
+            return
+        ok, err_msg = run_input_cmd(f"input touchscreen -d {did} draganddrop {int(x1)} {int(y1)} {int(x2)} {int(y2)} {dur}")
+        if not ok:
+            print(json.dumps({"ok": False, "displayId": did, "op": "drag", "from": [x1, y1], "to": [x2, y2], "error": err_msg}, ensure_ascii=False))
+            sys.exit(1)
+        print(json.dumps({"ok": True, "displayId": did, "op": "drag", "method": "shell_draganddrop", "from": [x1, y1], "to": [x2, y2]}))
     elif op == "hover":
-        x, y = int(args.coords[0]), int(args.coords[1])
-        host_sh(f"input -d {did} mouse motionevent MOVE {x} {y}")
+        x, y = float(args.coords[0]), float(args.coords[1])
+        ws_res = _ws_input_inject({"kind": "mouse_move", "displayId": did, "x": x, "y": y, "meta": meta}, auto_start=bool(meta))
+        if ws_res and ws_res.get("ok"):
+            print(json.dumps({"ok": True, "displayId": did, "op": "hover", "method": "mouse_inject", "at": [x, y]}))
+            return
+        ok, err_msg = run_input_cmd(f"input mouse -d {did} motionevent MOVE {int(x)} {int(y)}")
+        if not ok:
+            print(json.dumps({"ok": False, "displayId": did, "op": "hover", "at": [x, y], "error": err_msg}, ensure_ascii=False))
+            sys.exit(1)
         print(json.dumps({"ok": True, "displayId": did, "op": "hover", "at": [x, y]}))
     elif op == "rclick":
-        x, y = int(args.coords[0]), int(args.coords[1])
-        host_sh(f"input -d {did} mouse motionevent MOVE {x} {y}; input -d {did} keyevent 82")
+        x, y = float(args.coords[0]), float(args.coords[1])
+        ws_res = _ws_input_inject({"kind": "mouse_click", "displayId": did, "x": x, "y": y, "button": "right", "clicks": 1, "meta": meta}, auto_start=False)
+        if ws_res and ws_res.get("ok"):
+            print(json.dumps({"ok": True, "displayId": did, "op": "rclick", "method": "mouse_inject", "at": [x, y]}))
+            return
+        ok, err_msg = run_input_cmd(f"input mouse -d {did} motionevent MOVE {int(x)} {int(y)} && input -d {did} keyevent 82")
+        if not ok:
+            print(json.dumps({"ok": False, "displayId": did, "op": "rclick", "at": [x, y], "error": err_msg}, ensure_ascii=False))
+            sys.exit(1)
         print(json.dumps({"ok": True, "displayId": did, "op": "rclick", "at": [x, y]}))
     elif op == "wheel":
-        x, y, v = int(args.coords[0]), int(args.coords[1]), float(args.coords[2])
-        host_sh(f"input -d {did} mouse scroll {x} {y} --axis VSCROLL,{v}")
+        x, y, v = float(args.coords[0]), float(args.coords[1]), float(args.coords[2])
+        h = float(args.coords[3]) if len(args.coords) > 3 else 0.0
+        ws_res = _ws_input_inject({"kind": "mouse_scroll", "displayId": did, "x": x, "y": y, "vscroll": v, "hscroll": h, "meta": meta}, auto_start=bool(meta or h != 0.0))
+        if ws_res and ws_res.get("ok"):
+            print(json.dumps({"ok": True, "displayId": did, "op": "wheel", "method": "mouse_inject", "at": [x, y], "vscroll": v, "hscroll": h, "meta": meta}))
+            return
+        ok, err_msg = run_input_cmd(f"input mouse -d {did} scroll {int(x)} {int(y)} --axis VSCROLL,{v}")
+        if not ok:
+            print(json.dumps({"ok": False, "displayId": did, "op": "wheel", "at": [x, y], "vscroll": v, "error": err_msg}, ensure_ascii=False))
+            sys.exit(1)
         print(json.dumps({"ok": True, "displayId": did, "op": "wheel", "at": [x, y], "vscroll": v}))
 
 
@@ -1234,7 +1460,7 @@ def cmd_layout(args):
 
 def cmd_fn(args):
     if args.action == "list":
-        pkg_flag = f"--package {args.pkg}" if args.pkg else ""
+        pkg_flag = f"--package {shlex.quote(args.pkg)}" if args.pkg else ""
         _, out, _ = host_sh(f"cmd app_function list-app-functions --user {USER_ID} {pkg_flag}")
         data = json.loads(out)
         if args.json:
@@ -1254,11 +1480,251 @@ def cmd_fn(args):
             print("Need --pkg and --id", file=sys.stderr)
             sys.exit(1)
         params_str = args.params or "{}"
-        escaped = params_str.replace("'", "'\"'\"'")
-        _, out, err = host_sh(
-            f"cmd app_function execute-app-function --user {USER_ID} --package '{args.pkg}' --function '{args.id}' --parameters '{escaped}'"
-        )
+        parts = [
+            f"cmd app_function execute-app-function --user {USER_ID}",
+            f"--package {shlex.quote(args.pkg)}",
+            f"--function {shlex.quote(args.id)}",
+            f"--parameters {shlex.quote(params_str)}",
+            f"--timeout-duration {int(args.timeout)}",
+        ]
+        if args.pending_intent_path:
+            parts.append(f"--pending-intent-path {shlex.quote(args.pending_intent_path)}")
+        if args.activity_id:
+            parts.append(f"--activity-id {shlex.quote(args.activity_id)}")
+        if args.brief_yaml:
+            parts.append("--brief-yaml")
+        _, out, err = host_sh(" ".join(parts), timeout=max(15, int(args.timeout) + 5))
         print(out.strip() or err.strip())
+    elif args.action in ("enable", "disable"):
+        if not args.pkg or not args.id:
+            print("Need --pkg and --id", file=sys.stderr)
+            sys.exit(1)
+        inner = f"cmd app_function set-enabled --user {USER_ID} --package {shlex.quote(args.pkg)} --function {shlex.quote(args.id)} --state {args.action}"
+        rc, out, err = host_sh(f"su 2000 -c {shlex.quote(inner)}")
+        print(json.dumps({"ok": rc == 0, "pkg": args.pkg, "id": args.id, "state": args.action, "output": (out or err).strip()}, ensure_ascii=False))
+        if rc != 0:
+            sys.exit(1)
+    elif args.action == "state":
+        if not args.pkg or not args.id:
+            print("Need --pkg and --id", file=sys.stderr)
+            sys.exit(1)
+        inner = f"cmd app_function get-app-function-states --user {USER_ID} --package {shlex.quote(args.pkg)} --function {shlex.quote(args.id)}"
+        rc, out, err = host_sh(f"su 2000 -c {shlex.quote(inner)}")
+        print(out.strip() or err.strip())
+        if rc != 0:
+            sys.exit(1)
+
+
+def _parse_notification_record(raw_text, key):
+    rec = {"key": key, "pkg": "", "title": "", "text": "", "bigText": ""}
+    parts = key.split("|")
+    if len(parts) >= 2:
+        rec["pkg"] = parts[1]
+    def _extract(field):
+        m = re.search(rf"{re.escape(field)}=\w+\s*\((.*)\)\s*$", raw_text, re.M)
+        return m.group(1).strip() if m else ""
+    rec["title"] = _extract("android.title")
+    rec["text"] = _extract("android.text")
+    rec["bigText"] = _extract("android.bigText")
+    return rec
+
+
+def cmd_notify(args):
+    act = args.action.lower()
+    if act == "list":
+        _, out, _ = host_sh("cmd notification list")
+        keys = [k.strip() for k in out.splitlines() if k.strip()]
+        if args.pkg:
+            pf = resolve_pkg_query(args.pkg).lower()
+            keys = [k for k in keys if pf in k.lower()]
+        keys = keys[: max(1, args.limit)]
+        records = []
+        for k in keys:
+            _, detail, _ = host_sh(f"cmd notification get {shlex.quote(k)}")
+            records.append(_parse_notification_record(detail, k))
+        if args.json:
+            print(json.dumps({"ok": True, "count": len(records), "notifications": records}, ensure_ascii=False, indent=2))
+            return
+        if not records:
+            print("(no active notifications)")
+            return
+        for idx, r in enumerate(records, 1):
+            body = r["bigText"] or r["text"]
+            title = r["title"] or "(untitled)"
+            print(f"#{idx:<2d} [{r['pkg']}] {title} — {body[:120]}")
+            if args.verbose:
+                print(f"    key={r['key']}")
+    elif act == "post":
+        if not args.text:
+            print("Need notification text", file=sys.stderr)
+            sys.exit(1)
+        tag = args.tag or f"pilot_{int(time.time())}"
+        cmd = ["cmd notification post"]
+        if args.title:
+            cmd.append(f"-t {shlex.quote(args.title)}")
+        cmd.append(shlex.quote(tag))
+        cmd.append(shlex.quote(args.text))
+        rc, out, err = host_sh(" ".join(cmd))
+        print(json.dumps({"ok": rc == 0, "tag": tag, "title": args.title, "text": args.text, "output": (out or err).strip()}, ensure_ascii=False))
+        if rc != 0:
+            sys.exit(1)
+    elif act == "dnd":
+        mode = (args.text or "off").lower()
+        rc, out, err = host_sh(f"cmd notification set_dnd {shlex.quote(mode)}")
+        print(json.dumps({"ok": rc == 0, "dnd": mode, "output": (out or err).strip()}, ensure_ascii=False))
+        if rc != 0:
+            sys.exit(1)
+    elif act == "snooze":
+        if not args.text:
+            print("Need notification key", file=sys.stderr)
+            sys.exit(1)
+        rc, out, err = host_sh(f"cmd notification snooze --for {int(args.ms)} {shlex.quote(args.text)}")
+        print(json.dumps({"ok": rc == 0, "key": args.text, "ms": args.ms, "output": (out or err).strip()}, ensure_ascii=False))
+        if rc != 0:
+            sys.exit(1)
+
+
+def cmd_sys(args):
+    act = args.action.lower()
+    if act == "brightness":
+        did = args.display if args.display is not None else 0
+        if args.value is None:
+            rc, out, err = host_sh(f"cmd display get-brightness --id {did}")
+            print(json.dumps({"ok": rc == 0, "displayId": did, "brightness": out.strip() or err.strip()}, ensure_ascii=False))
+        else:
+            val = max(0.0, min(1.0, float(args.value)))
+            rc, out, err = host_sh(f"cmd display set-brightness {val} --id {did}")
+            print(json.dumps({"ok": rc == 0, "displayId": did, "brightness": val, "output": (out or err).strip()}, ensure_ascii=False))
+            if rc != 0:
+                sys.exit(1)
+    elif act == "night":
+        if args.value is None:
+            rc, out, err = host_sh("cmd uimode night")
+            print(json.dumps({"ok": rc == 0, "night": (out or err).strip()}, ensure_ascii=False))
+        else:
+            v = args.value.lower()
+            rc, out, err = host_sh(f"cmd uimode night {shlex.quote(v)}")
+            print(json.dumps({"ok": rc == 0, "night": (out or err).strip()}, ensure_ascii=False))
+            if rc != 0:
+                sys.exit(1)
+    elif act == "saturation":
+        if args.value is None:
+            print("Need integer level 0~100", file=sys.stderr)
+            sys.exit(1)
+        lvl = max(0, min(100, int(round(float(args.value)))))
+        if args.app:
+            pkg = lookup_launch_target(args.app)
+            rc, out, err = host_sh(f"cmd color_display set-layer-saturation {lvl} com.android.shell {shlex.quote(pkg)}")
+            print(json.dumps({"ok": rc == 0, "pkg": pkg, "saturation": lvl, "output": (out or err).strip()}, ensure_ascii=False))
+        else:
+            rc, out, err = host_sh(f"cmd color_display set-saturation {lvl}")
+            print(json.dumps({"ok": rc == 0, "global": True, "saturation": lvl, "output": (out or err).strip()}, ensure_ascii=False))
+        if rc != 0:
+            sys.exit(1)
+    elif act == "display-mode":
+        did = args.display if args.display is not None else 0
+        rc, out, err = host_sh(f"cmd display get-active-mode {did}")
+        print((out or err).strip())
+    elif act == "device-state":
+        _, cur, _ = host_sh("cmd device_state print-state")
+        _, states, _ = host_sh("cmd device_state print-states")
+        print(f"Current: {cur.strip()}\n{states.strip()}")
+    elif act == "status-icons":
+        _, out, _ = host_sh("cmd statusbar get-status-icons")
+        print(out.strip())
+
+
+def _resolve_task_id(query, display_id=None):
+    if query and str(query).isdigit():
+        return int(query), ""
+    t = find_task(query, display_id=display_id)
+    if t:
+        return t["taskId"], t["pkg"]
+    # Fallback search in background workspace tasks
+    if display_id is None:
+        ws = ws_req("/status", timeout=1.0)
+        if ws.get("ok"):
+            for tid, pkg in get_tasks_on_display(ws["displayId"]):
+                if query.lower() in pkg.lower() or resolve_pkg_query(query).lower() in pkg.lower():
+                    return tid, pkg
+    return None, ""
+
+
+def cmd_win(args):
+    op = args.op.lower()
+    if op == "move":
+        if not args.target:
+            print("Need app query or taskId", file=sys.stderr)
+            sys.exit(1)
+        tid, pkg = _resolve_task_id(args.target)
+        if not tid:
+            print(json.dumps({"ok": False, "error": "task_not_found", "query": args.target}))
+            sys.exit(1)
+        if args.to_main:
+            rc, out, err = host_sh(f"cmd activity display move-stack {tid} 0")
+            if rc != 0:
+                rc, out, err = host_sh(f"cmd window shell desktopmode moveToNextDisplay {tid}")
+        elif args.to_bg:
+            ws = ensure_workspace(auto_start=True)
+            rc, out, err = host_sh(f"cmd activity display move-stack {tid} {ws['displayId']}")
+            if rc != 0:
+                rc, out, err = host_sh(f"cmd window shell desktopmode moveToNextDisplay {tid}")
+        else:
+            rc, out, err = host_sh(f"cmd window shell desktopmode moveToNextDisplay {tid}")
+        print(json.dumps({"ok": rc == 0, "op": "move", "taskId": tid, "pkg": pkg, "output": (out or err).strip()}, ensure_ascii=False))
+        if rc != 0:
+            sys.exit(1)
+    elif op == "unlock-resize":
+        if not args.target:
+            print("Need app query or taskId", file=sys.stderr)
+            sys.exit(1)
+        tid, pkg = _resolve_task_id(args.target)
+        if not tid:
+            print(json.dumps({"ok": False, "error": "task_not_found", "query": args.target}))
+            sys.exit(1)
+        rc, out, err = host_sh(f"cmd activity task resizeable {tid} 3")
+        print(json.dumps({"ok": rc == 0, "op": "unlock-resize", "taskId": tid, "pkg": pkg, "mode": "resizeable_and_pipable", "output": (out or err).strip()}, ensure_ascii=False))
+        if rc != 0:
+            sys.exit(1)
+    elif op == "reset-bounds":
+        if not args.target or args.target.lower() == "all":
+            rc, out, err = host_sh("cmd window shell desktopmode clearAllRememberedBounds")
+            print(json.dumps({"ok": rc == 0, "op": "reset-bounds", "target": "all", "output": (out or err).strip()}, ensure_ascii=False))
+        else:
+            pkg = lookup_launch_target(args.target)
+            rc, out, err = host_sh(f"cmd window shell desktopmode clearRememberedBounds {shlex.quote(pkg)}")
+            print(json.dumps({"ok": rc == 0, "op": "reset-bounds", "pkg": pkg, "output": (out or err).strip()}, ensure_ascii=False))
+        if rc != 0:
+            sys.exit(1)
+    elif op == "fullscreen":
+        if not args.target:
+            print("Need app query or taskId", file=sys.stderr)
+            sys.exit(1)
+        tid, pkg = _resolve_task_id(args.target)
+        if not tid:
+            print(json.dumps({"ok": False, "error": "task_not_found", "query": args.target}))
+            sys.exit(1)
+        rc, out, err = host_sh(f"cmd window shell desktopmode moveTaskOutOfDesk {tid}")
+        print(json.dumps({"ok": rc == 0, "op": "fullscreen", "taskId": tid, "pkg": pkg, "output": (out or err).strip()}, ensure_ascii=False))
+        if rc != 0:
+            sys.exit(1)
+    elif op == "split-swap":
+        rc, out, err = host_sh("cmd window shell splitscreen switchSplitPosition")
+        print(json.dumps({"ok": rc == 0, "op": "split-swap", "output": (out or err).strip()}, ensure_ascii=False))
+        if rc != 0:
+            sys.exit(1)
+    elif op == "split-exit":
+        if not args.target:
+            print("Need app query or taskId to keep on top", file=sys.stderr)
+            sys.exit(1)
+        tid, pkg = _resolve_task_id(args.target)
+        if not tid:
+            print(json.dumps({"ok": False, "error": "task_not_found", "query": args.target}))
+            sys.exit(1)
+        rc, out, err = host_sh(f"cmd window shell splitscreen exitSplitScreen {tid}")
+        print(json.dumps({"ok": rc == 0, "op": "split-exit", "taskId": tid, "pkg": pkg, "output": (out or err).strip()}, ensure_ascii=False))
+        if rc != 0:
+            sys.exit(1)
 
 
 def cmd_routes(args):
@@ -1568,11 +2034,28 @@ def main():
     s.add_argument("combo")
     s.set_defaults(func=cmd_key)
 
-    s = sub.add_parser("mouse", help="Mouse / gesture actions (supports --bg)")
+    s = sub.add_parser("mouse", help="Desktop mouse / touch gesture actions (supports --bg, --meta, --button)")
     add_display_flags(s)
-    s.add_argument("op", choices=["tap", "dclick", "long", "drag", "hover", "rclick", "wheel"])
+    s.add_argument("op", choices=["click", "tap", "dclick", "long", "swipe", "stroke", "drag", "hover", "rclick", "wheel"])
     s.add_argument("coords", nargs="+")
+    s.add_argument("--duration", type=int, default=None, help="Gesture duration in ms")
+    s.add_argument("--sharp", action="store_true", help="Disable bezier curve smoothing for stroke")
+    s.add_argument("--button", choices=["left", "right", "middle", "back", "forward"], default="left", help="Mouse button for click/drag")
+    s.add_argument("--meta", default="", help="Concurrent modifier keys (e.g. ctrl, shift, alt, ctrl+shift)")
     s.set_defaults(func=cmd_mouse)
+
+    s = sub.add_parser("stylus", help="Pressure-sensitive virtual stylus injection (TOOL_TYPE_STYLUS with pressure/tilt/hover)")
+    add_display_flags(s)
+    s.add_argument("op", choices=["stroke", "tap", "hover"])
+    s.add_argument("coords", nargs="+", help="Points as x,y[:pressure[:tilt]] ... or x y")
+    s.add_argument("--pressure", type=float, default=0.75, help="Default pen pressure 0.05~1.0")
+    s.add_argument("--tilt", type=float, default=0.35, help="Stylus tilt angle in radians")
+    s.add_argument("--taper", action="store_true", help="Natural calligraphy pressure ramp (light start/end, heavy middle)")
+    s.add_argument("--sharp", action="store_true", help="Disable bezier curve smoothing")
+    s.add_argument("--no-hover", action="store_true", help="Skip pre-stroke hover positioning")
+    s.add_argument("--duration", type=int, default=None, help="Stroke duration in ms")
+    s.add_argument("--meta", default="", help="Concurrent modifier keys")
+    s.set_defaults(func=cmd_stylus)
 
     s = sub.add_parser("open", help="Open app by name/alias/package (use --bg for isolated background desktop!)")
     add_display_flags(s)
@@ -1623,13 +2106,43 @@ def main():
     s.add_argument("-o", "--out")
     s.set_defaults(func=cmd_layout)
 
-    s = sub.add_parser("fn", help="List or invoke Android 17 native AppFunctions")
-    s.add_argument("action", choices=["list", "call"])
+    s = sub.add_parser("fn", help="List, enable/disable, inspect, or invoke Android 17 native AppFunctions")
+    s.add_argument("action", choices=["list", "call", "enable", "disable", "state"])
     s.add_argument("--pkg")
     s.add_argument("--id")
     s.add_argument("--params")
+    s.add_argument("--pending-intent-path", help="Extract & send PendingIntent at dot-path from response extras")
+    s.add_argument("--activity-id", help="Target active activity ID from 'fn state'")
+    s.add_argument("--timeout", type=int, default=30)
+    s.add_argument("--brief-yaml", action="store_true")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_fn)
+
+    s = sub.add_parser("notify", help="Read full system notifications, post notifications, or toggle Do Not Disturb")
+    s.add_argument("action", choices=["list", "post", "dnd", "snooze"])
+    s.add_argument("text", nargs="?", help="Message body (post), mode on|off|priority|alarms (dnd), or key (snooze)")
+    s.add_argument("--title", help="Notification title (for post)")
+    s.add_argument("--tag", help="Notification tag (for post)")
+    s.add_argument("--pkg", help="Filter notifications by package/alias (for list)")
+    s.add_argument("--limit", type=int, default=20)
+    s.add_argument("--ms", type=int, default=60000, help="Snooze duration in ms")
+    s.add_argument("-v", "--verbose", action="store_true")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_notify)
+
+    s = sub.add_parser("sys", help="Direct Android 17 / GBOS system controls (brightness, night mode, per-app saturation, display, state)")
+    s.add_argument("action", choices=["brightness", "night", "saturation", "display-mode", "device-state", "status-icons"])
+    s.add_argument("value", nargs="?", help="Value (brightness 0~1, night yes|no|auto, saturation 0~100)")
+    s.add_argument("--app", help="Target app for per-app color saturation")
+    s.add_argument("--display", type=int, default=None, help="Target displayId (default 0)")
+    s.set_defaults(func=cmd_sys)
+
+    s = sub.add_parser("win", help="Advanced GBOS WMShell window controls (cross-display move, unlock-resize, reset-bounds, fullscreen, split)")
+    s.add_argument("op", choices=["move", "unlock-resize", "reset-bounds", "fullscreen", "split-swap", "split-exit"])
+    s.add_argument("target", nargs="?", help="App query, package name, taskId, or 'all'")
+    s.add_argument("--to-main", action="store_true", help="Move task to Display #0 (main screen)")
+    s.add_argument("--to-bg", action="store_true", help="Move task to isolated background workspace")
+    s.set_defaults(func=cmd_win)
 
     s = sub.add_parser("routes", help="Discover an app's DeepLink schemes, Actions, exported Activities & AppFunctions")
     s.add_argument("app", help="App alias, Chinese name, or package name")

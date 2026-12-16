@@ -40,7 +40,28 @@ pilot go bluetooth --bg          # 系统设置快捷词直达（wifi/bluetooth/
 pilot go "https://..." --bg      # DeepLink 直达后台工作区
 pilot share keep --title "标题" --text "正文" --bg
 pilot fn list [--pkg com.android.settings]
-pilot fn call --pkg com.android.settings --id getBatteryDeviceState --params '{}'
+pilot fn state --pkg com.android.settings --id getBatteryDeviceState
+pilot fn call --pkg com.android.settings --id getBatteryDeviceState --params '{}' [--pending-intent-path ...]
+pilot fn enable|disable --pkg ... --id ...
+
+# 压感手写笔、桌面键鼠（支持并发修饰键）、通知与系统直控
+pilot stylus stroke 300,400:0.15 550,320:0.95 800,420:0.2 --taper --bg
+pilot stylus hover|tap 500 500 [--pressure 0.8] [--tilt 0.35] --bg
+pilot mouse click|drag|hover|rclick|wheel ... [--button left|right|middle] [--meta ctrl+shift] --bg
+pilot mouse swipe 300 400 700 400 --bg
+pilot mouse stroke 300,400 450,320 600,420 --bg
+pilot notify list [--pkg ...] [--limit 20]
+pilot notify post "正文" --title "标题"
+pilot notify dnd on|off|priority|alarms
+pilot sys brightness [0.0~1.0]
+pilot sys night [yes|no|auto]
+pilot sys saturation <0~100> [--app <app>]
+pilot sys display-mode|device-state|status-icons
+pilot win move <app|taskId> [--to-main|--to-bg]
+pilot win unlock-resize <app|taskId>
+pilot win reset-bounds <app|all>
+pilot win fullscreen <app|taskId>
+pilot win split-swap|split-exit <app>
 
 # 后台语义操控（零干扰主屏）
 pilot open <app> --bg
